@@ -45,6 +45,9 @@ process aggregate_results {
 
     def workflow_name_modifier_arg = workflow_name_modifier ? "--workflow_name_modifier \"${workflow_name_modifier}\"" : ''
     def workflow_content_hash_arg = workflow_content_hash ? "--workflow_content_hash \"${workflow_content_hash}\"" : ''
+    // Override the flowcell the loader reads from the BAM. Use it when a library spans several
+    // flowcells and must load against one (external) run.
+    def flowcell_arg = params.agg_flowcell ? "--flowcell \"${params.agg_flowcell}\"" : ''
 
     """
     echo "${opt_val}" | sed 's/--/\\n--/g' > ${library}.arguments.txt
@@ -60,6 +63,7 @@ process aggregate_results {
         --workflow_version "${workflow_version}" \\
         ${workflow_name_modifier_arg} \\
         ${workflow_content_hash_arg} \\
+        ${flowcell_arg} \\
         --commit_hash \$GIT_HASH \\
         --contact_email "${params.email}" \\
         ${opt_val} \\
