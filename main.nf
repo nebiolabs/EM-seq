@@ -1,8 +1,3 @@
-// Minimum version: topic channels are stable here, preview (and unsupported) before it.
-if (!nextflow.version.matches('>=25.04')) {
-    error "This pipeline requires Nextflow >=25.04. Found: ${nextflow.version}."
-}
-
 include { registerEmailNotifications }                        from './lib/notifications.nf'
 include { workflowContentHash; writeWorkflowContentManifest }  from './lib/workflow_content_hash.nf'
 include { createVersionsFile }                                from './lib/versions.nf'
@@ -40,6 +35,12 @@ def checkFileSize (path) {
 
 workflow {
     main:
+
+        // Minimum version: topic channels are stable here, preview (and unsupported) before it.
+        // Checked inside the workflow because the strict parser (Nextflow 26.04+) rejects top-level statements.
+        if (!nextflow.version.matches('>=25.04')) {
+            error "This pipeline requires Nextflow >=25.04. Found: ${nextflow.version}."
+        }
 
         // Registered before any other validation so ALL errors are caught
         registerEmailNotifications()
