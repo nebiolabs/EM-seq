@@ -28,8 +28,8 @@ in --report-depths (column min_depth), so the report can switch between depths.
   depth_hist2d.tsv 2-D depth histogram of each pair over every reference C, uncovered
                    ones included. depth_a and depth_b are the lower edge of 2x bins; the
                    last bin (100) holds every C at 100x or deeper.
-  core.tsv         the core set: libraries chosen at --core-depth (whole name groups when
-                   the names group) as the largest set whose set Jaccard of covered Cs
+  core.tsv         the core set: libraries chosen at --core-depth (whole replicate groups
+                   when the names have replicates) as the largest set whose set Jaccard of covered Cs
                    reaches --core-jaccard, with that Jaccard and the common and union counts.
   core_pairwise.tsv * methylation r between core libraries on the Cs that every core
                    library covers at that depth (n_common, the same for every pair).
@@ -50,7 +50,7 @@ import polars as pl
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from library_order import natural_key  # noqa: E402
-from feature_depth_bokeh import analyze_name_components, get_component  # noqa: E402
+from feature_depth_bokeh import name_condition  # noqa: E402
 
 MAX_UPSET_LIBRARIES = 64  # patterns are bitmasks in a uint64
 DEPTH_BIN_WIDTH = 2
@@ -74,19 +74,18 @@ def choose_core(patterns, libs, threshold):
 
     Set Jaccard = Cs covered by every library in the set / Cs covered by any of them,
     both read from the coverage-pattern counts (pattern = bitmask of covering
-    libraries). Libraries are dropped in whole name groups (0.1ng_*, 1ng_*, ...) when
-    the names group, so replicates stay together, and one at a time otherwise. Ties in
+    libraries). Libraries are dropped in whole replicate groups when the names have
+    replicate numbers, and one at a time otherwise. A replicate group is the name without
+    its trailing replicate token, so 1ng_CM-seq_1 and 1ng_CM-seq_3 form 1ng_CM-seq. Ties in
     size go to the set with more common Cs. The search is exhaustive up to 16 units and
     greedy (drop the unit whose removal raises the Jaccard most) beyond that.
 
     When no set of whole groups reaches the threshold, the search runs again on single
-    libraries. Mixed naming schemes can group by the wrong name part, such as protocol
-    instead of input amount, and then every group holds a shallow library.
+    libraries.
     """
-    group_idx, _ = analyze_name_components(libs)
     groups = {}
     for j, lib in enumerate(libs):
-        groups.setdefault(get_component(lib, group_idx) or lib, []).append(j)
+        groups.setdefault(name_condition(lib), []).append(j)
     singles = [[j] for j in range(len(libs))]
     grouped = list(groups.values())
     nonzero = [(code, n) for code, n in patterns.items() if code]
@@ -185,7 +184,7 @@ def main():
                          'report\'s depth toggle (default 1,3,5,10,20,30; --min-depth is always added)')
     ap.add_argument('--matrix', action='store_true', help='write depth_dependent_matrix.parquet')
     ap.add_argument('--core-jaccard', type=float, default=0.85,
-                    help='core set: the largest set of libraries (whole name groups when the names '
+                    help='core set: the largest set of libraries (whole replicate groups when the names '
                          'group) whose set Jaccard of covered Cs reaches this (default 0.85; 0 disables)')
     ap.add_argument('--core-depth', type=int, default=1,
                     help='depth at which a C counts as covered when choosing the core set (default 1)')

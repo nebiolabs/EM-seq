@@ -1,14 +1,7 @@
-// Run the depth-dependent analyses on libraries that are already aligned.
+// Runs depth-dependent analyses on aligned, duplicate-marked BAMs.
 //
-// main.nf runs the same subworkflows after methylation calling. Use this entry point on
-// aligned, duplicate-marked BAMs from earlier runs or other pipelines:
-//
+// Example:
 //   nextflow run depth_dependent.nf --genome T2T_chm13v2.0+meth_controls --bam_files 'bams/*.bam'
-//
-// The BAMs go through the depth check first. Once enough libraries pass, MethylDackel extracts CpG
-// methylKit files from them and the analyses run. Give --mk_files as well to reuse methylKit
-// files from an earlier run instead of extracting again. --mk_files alone runs the analyses
-// without the depth check, since the check needs the BAMs.
 
 if (!nextflow.version.matches('>=25.04')) {
     error "This pipeline requires Nextflow >=25.04. Found: ${nextflow.version}."
@@ -17,6 +10,10 @@ if (!nextflow.version.matches('>=25.04')) {
 include { check_library_depth; depth_dependent_analysis } from './subworkflows/depth_dependent_analysis.nf'
 include { methylDackel_extract }               from './modules/methyldackel_extract'
 include { hasContigGroups }                    from './lib/contig_groups.nf'
+// Feature coverage publishes here (modules/feature_coverage.nf). This is set before the
+// include because a module sees only the params that exist when it is included.
+params.feature_cov_output_dir = "${params.outputDir}/feature_coverage"
+include { feature_coverage }                   from './subworkflows/feature_coverage.nf'
 
 // Glob of aligned, duplicate-marked, indexed BAMs (<name>.bam.bai or <name>.bai). Library
 // names come from the BAM name with trailing lowercase dot-tags removed
@@ -25,7 +22,7 @@ params.bam_files = null
 // Glob of <library>_CpG.methylKit.gz files. Library names must match the BAM names.
 params.mk_files = null
 // Optional output directory of feature_cov_meth.nf for the same libraries. Its feature
-// coverage and depth plots are added to the report.
+// coverage and depth plots are added to the report, and feature coverage does not run here.
 params.feature_cov_dir = null
 
 workflow {
@@ -70,14 +67,34 @@ workflow {
         methylkits = methylDackel_extract.out.cpg
     }
 
+    // Feature coverage needs the BAMs and the genome's feature annotations.
+    def annotations = reference_list.feature_annotations
+    if (params.feature_cov_dir) {
+        feature_files = ['combined_feature_counts.tsv', 'feature_cov_meth_summary.tsv'].collect { f ->
+            file("${params.feature_cov_dir}/${f}", checkIfExists: true) }
+    } else if (params.skip_feature_coverage || !params.bam_files || !annotations) {
+        if (!params.skip_feature_coverage && params.bam_files) {
+            log.info "Feature coverage: no feature_annotations for genome ${params.genome}; the report has no feature tabs."
+        }
+        feature_files = []
+    } else {
+        feature_coverage(
+            bams.map { library, bam, bai -> tuple(library, [bam, bai]) },
+            // The context is CpG, the only one depth_dependent.nf extracts.
+            methylkits.combine(ready.filter { is_ready -> is_ready })
+                .map { library, mk, _ready -> tuple(library, 'CpG', mk) },
+            annotations,
+            channel.value(file(reference_list.genome_fai, checkIfExists: true)),
+            ready
+        )
+        feature_files = feature_coverage.out.combined_counts.concat(feature_coverage.out.summary).collect()
+    }
+
     depth_dependent_analysis(
         methylkits,
         genome_fa,
         contig_groups,
-        params.feature_cov_dir
-            ? ['combined_feature_counts.tsv', 'feature_cov_meth_summary.tsv'].collect { f ->
-                  file("${params.feature_cov_dir}/${f}", checkIfExists: true) }
-            : [],
+        feature_files,
         bams,
         ready,
         depth_check

@@ -49,7 +49,7 @@ ID_COLS = ['File', 'Geneid', 'Chr', 'Start', 'End', 'Strand', 'Length']
 
 
 def analyze_name_components(libraries):
-    """Choose which name-component positions to use for group and subgroup labels.
+    """Choose which name components to use for group and subgroup labels.
 
     All library names are tokenised on '_' and '-'.  At each component position
     the number of distinct values across all libraries is counted.  Positions
@@ -65,13 +65,28 @@ def analyze_name_components(libraries):
         r'^(?:rep(?:licate)?|r)?\\d+$'
         r'|^[A-Za-z]$'
 
-    Returns ``(group_idx, subgroup_idx)``.  Either may be ``None`` when there
-    are not enough informative positions.
+    Names that split into different numbers of tokens do not line up by position.
+    1ng_CM-seq_1 and 1ng-37C_10min_..._Covaris-1 are an example. For such sets the
+    candidates are the fields from name_fields ('input' and 'description') instead
+    of positions, ranked the same way.
+
+    Returns ``(group_idx, subgroup_idx)``, each a position or a field name for
+    get_component.  Either may be ``None`` when there are not enough informative
+    components.
     """
     if not libraries:
         return None, None
 
     all_parts = [re.split(r'[_\-]', lib) for lib in libraries]
+    if len({len(p) for p in all_parts}) > 1:
+        fields = [name_fields(lib) for lib in libraries]
+        informative = sorted((len({f[k] for f in fields}), i, k)
+                             for i, k in enumerate(('input', 'description'))
+                             if len({f[k] for f in fields}) > 1)
+        group_idx = informative[0][2] if len(informative) >= 1 else None
+        subgroup_idx = informative[1][2] if len(informative) >= 2 else None
+        return group_idx, subgroup_idx
+
     max_len = max(len(p) for p in all_parts)
     # Pad shorter splits so positions align across all libraries
     padded = [p + [''] * (max_len - len(p)) for p in all_parts]
@@ -97,11 +112,52 @@ def analyze_name_components(libraries):
 
 
 def get_component(name, idx):
-    """Return the *idx*-th component of *name* (split on '_' or '-'), or ''."""
+    """Return a component of *name*, or ''.
+
+    An integer idx is a position in the name split on '_' or '-'. A string idx is
+    a field of name_fields ('input', 'description' or 'replicate').
+    """
     if idx is None:
         return ''
+    if isinstance(idx, str):
+        return name_fields(name)[idx]
     parts = re.split(r'[_\-]', name)
     return parts[idx] if idx < len(parts) else ''
+
+
+# A whole token that is a mass, such as 0.1ng or 100pg.
+RE_MASS_TOKEN = re.compile(r'(?:^|(?<=[_\-]))(\d+(?:\.\d+)?\s*(?:pg|ng|ug|µg|μg))(?=$|[_\-])',
+                           re.IGNORECASE)
+
+
+def name_fields(name):
+    """Split a library name into input, description and replicate.
+
+    The input is the first token that is a mass (1ng, 100pg). The replicate is the last
+    token when it looks like a replicate (1, rep2, B) and is not the only token. The
+    description is what remains, with its separators kept. Missing fields are ''.
+    0.1ng-37C_10min-EMseq-Covaris-2 gives ('0.1ng', '37C_10min-EMseq-Covaris', '2').
+    """
+    name = str(name)
+    replicate = ''
+    m = re.search(r'[_\-]([^_\-]+)$', name)
+    if m and RE_REPLICATE_LIKE.match(m.group(1)):
+        replicate, name = m.group(1), name[:m.start()]
+    amount = ''
+    m = RE_MASS_TOKEN.search(name)
+    if m:
+        amount = m.group(1)
+        name = (name[:m.start()] + name[m.end():]).strip('_-')
+        name = re.sub(r'([_\-])[_\-]', r'\1', name)
+    return {'input': amount, 'description': name, 'replicate': replicate}
+
+
+def name_condition(name):
+    """The library name without its replicate, so replicates of one condition share it."""
+    f = name_fields(name)
+    if not f['replicate']:
+        return str(name)
+    return re.sub(r'[_\-][^_\-]+$', '', str(name))
 
 
 RE_METACHAR = re.compile(r'[\\^$.|?*+(){}[\]]')

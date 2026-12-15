@@ -188,6 +188,9 @@ def build_context(df, libs, group_idx, features, ctx):
                          f'{ctx}: relative coverage per feature category', log=True)
     cov_lib.add_layout(Span(location=1.0, dimension='width', line_color=TEXT_2,
                             line_dash='dashed', line_width=1))
+    if df['mean_methylation'].is_null().all():
+        # Coverage only: no methylation files were given.
+        return Tabs(tabs=[TabPanel(title='Coverage by library', child=cov_lib)])
     meth_lib = by_library('mean_methylation', 'mean methylation',
                           f'{ctx}: mean methylation per feature category')
     return Tabs(tabs=[TabPanel(title='Coverage vs methylation', child=scatter),
@@ -202,13 +205,25 @@ def main():
                     help='<library>.regions.bed.gz from mosdepth --by feature_regions.bed')
     ap.add_argument('--summaries', nargs='+', required=True,
                     help='<library>.mosdepth.summary.txt from the same mosdepth runs')
-    ap.add_argument('--methylation', nargs='+', required=True,
-                    help='<sample>_<context>_combined_methylation.tsv files')
+    ap.add_argument('--methylation', nargs='*', default=[],
+                    help='<sample>_<context>_combined_methylation.tsv files; without them the '
+                         'page shows coverage only')
     ap.add_argument('-o', '--out', default='feature_cov_meth.html')
     ap.add_argument('--table', default='feature_cov_meth_summary.tsv')
     args = ap.parse_args()
 
     cov = coverage_table(args.regions, args.summaries)
+    if not args.methylation:
+        print('[feature_cov_meth_bokeh] no methylation files: coverage only', file=sys.stderr)
+        table = (cov.with_columns(pl.lit('coverage').alias('context'),
+                                  pl.lit(None, dtype=pl.Float64).alias('mean_methylation'),
+                                  pl.lit(None, dtype=pl.Int64).alias('n_methylation_features'))
+                 .sort(['library', 'feature']))
+        table.write_csv(args.table, separator='\t')
+        header = Div(text=f'<h2 style="color:{TEXT};margin-bottom:0">Feature coverage</h2>')
+        save_report(column(header, build_from_table(table)), args.out, 'Feature coverage',
+                    'feature coverage plots')
+        return
     meth = methylation_table(args.methylation)
 
     unmatched = sorted(set(meth['library'].unique()) - set(cov['library'].unique()))

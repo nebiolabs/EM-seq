@@ -182,9 +182,14 @@ with trailing lowercase dot-tags removed (`1ng_x_1.ds.md.bam` becomes `1ng_x_1`)
 through the depth check, and MethylDackel extracts CpG methylKit files only after enough pass.
 To reuse methylKit files from an earlier run, add
 `--mk_files 'em-seq_output/methylDackelExtracts/*_CpG.methylKit.gz'`. `--mk_files` without
-`--bam_files` runs the analyses without the depth check and without read counts on the Overview tab. Add
-`--feature_cov_dir <feature_cov_meth.nf output_dir>` to include that run's feature coverage and
-depth plots in the same report, under a **Feature coverage** tab.
+`--bam_files` runs the analyses without the depth check and without read counts on the Overview tab.
+
+When the genome has `feature_annotations` in `conf/references.config` (T2T_chm13v2.0+meth_controls
+does), the same run also does the feature coverage and methylation analysis of `feature_cov_meth.nf`
+on the libraries that pass the depth check. Its outputs go to `<outputDir>/feature_coverage/` and
+the report gets a **Feature coverage** tab. `--skip_feature_coverage` leaves it out, and
+`--feature_cov_dir <feature_cov_meth.nf output_dir>` reuses an earlier `feature_cov_meth.nf` run
+instead of running it again.
 
 ### References Config
 
@@ -239,7 +244,8 @@ Download and unzip the FASTA, then add its paths to `conf/references.config` (se
 fetches it, so it also needs a `.fai` and a bwameth index alongside; `main.nf` checks for both at
 startup and prints the command to build whichever is missing.
 
-The CpG island files are only used by `feature_cov_meth.nf`. Pass one with
+The CpG island files are only used by feature coverage. `depth_dependent.nf` reads them from a
+genome's `feature_annotations` in `conf/references.config`. For `feature_cov_meth.nf`, pass one with
 `--ucsc_cpg_islands_gtf`, or save the downloads under `--local_ref_files_path` (default
 `~/nebnext_projects/em-seq/em-seq_ref_files`) keeping their names, and the `--mouse` and
 `--human_t2t2` shortcuts will find them. GRCh38 has no shortcut, so it always needs these

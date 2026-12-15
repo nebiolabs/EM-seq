@@ -40,7 +40,7 @@ from bokeh.palettes import Greys256, Viridis256
 from bokeh.plotting import figure
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from feature_depth_bokeh import RE_REPLICATE_LIKE, analyze_name_components, get_component  # noqa: E402
+from feature_depth_bokeh import RE_REPLICATE_LIKE, name_condition, name_fields  # noqa: E402
 from report_overlay import save_report  # noqa: E402
 from library_order import masses, natural_sorted  # noqa: E402
 from depth_dependent_merge import DEPTH_BIN_WIDTH, DEPTH_BINS  # noqa: E402
@@ -64,14 +64,16 @@ def label_px(labels):
 
 
 def library_styles(libs):
-    """Colour by library group (fixed slot order) and dash by position within the group."""
-    group_idx, _ = analyze_name_components(libs)
-    groups = natural_sorted({get_component(lib, group_idx) or lib for lib in libs})
+    """Colour by replicate group (fixed slot order) and dash by position within the group.
+
+    A replicate group is the name without its replicate token (name_condition).
+    """
+    groups = natural_sorted({name_condition(lib) for lib in libs})
     color = {g: (SERIES[i] if i < len(SERIES) else OTHER) for i, g in enumerate(groups)}
     seen = {}
     out = {}
     for lib in natural_sorted(libs):
-        g = get_component(lib, group_idx) or lib
+        g = name_condition(lib)
         k = seen.get(g, 0)
         seen[g] = k + 1
         out[lib] = {'group': g, 'color': color[g], 'dash': DASHES[k % len(DASHES)]}
@@ -89,8 +91,17 @@ def name_columns(libs):
     A position whose every value is a mass (0.1ng, 100pg) is the input amount; a last
     position whose every value looks like a replicate (1, rep2, B) is the replicate;
     the rest are numbered name parts.
+
+    Names that split into different numbers of parts do not line up by position, such
+    as 1ng_CM-seq_1 next to 1ng-37C_10min-EMseq-Covaris-1. Those get input, description
+    and replicate columns from name_fields, leaving out a column that is empty for
+    every library.
     """
     parts = [lib.split('_') for lib in libs]
+    if len({len(p) for p in parts}) > 1:
+        fields = [name_fields(lib) for lib in libs]
+        return [(k, [f[k] for f in fields]) for k in ('input', 'description', 'replicate')
+                if any(f[k] for f in fields)]
     width = max(len(p) for p in parts)
     padded = [p + [''] * (width - len(p)) for p in parts]
     cols = []
@@ -1452,8 +1463,9 @@ def report_label(libs, n_atoms=3):
     """(file name tag, heading summary) that describe the libraries from their names.
 
     Each name splits on _ and - into atoms. An atom counts once per library that uses it. The
-    tag is up to n_atoms of the most frequent atoms that at least half the libraries share
-    (and at least two, unless there is only one library), most frequent first, with ties in order of first appearance. Masses (10ng), replicate
+    tag is up to n_atoms of the most frequent atoms that more than half the libraries share
+    (and at least two, unless there is only one library), most frequent first, with ties in
+    order of first appearance. A set split evenly between two naming schemes has no such atom. Masses (10ng), replicate
     numbers (1, rep2) and single letters (A, B) mark the design rather than the experiment,
     so they never count. Without such atoms the tag is the range of input amounts in the
     names (0.1ng-100ng), and without either it is ''. The summary adds the number of
@@ -1468,7 +1480,7 @@ def report_label(libs, n_atoms=3):
             counts[a] += 1
             first_seen.setdefault(a, len(first_seen))
     # An atom must be in at least two libraries, so one library's own label cannot name the set.
-    need = 1 if len(libs) == 1 else max(2, math.ceil(len(libs) / 2))
+    need = 1 if len(libs) == 1 else max(2, len(libs) // 2 + 1)
     common = [a for a, c in counts.items() if c >= need]
     common.sort(key=lambda a: (-counts[a], first_seen[a]))
     atoms = common[:n_atoms]
