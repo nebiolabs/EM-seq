@@ -3,10 +3,6 @@
 // Example:
 //   nextflow run depth_dependent.nf --genome T2T_chm13v2.0+meth_controls --bam_files 'bams/*.bam'
 
-if (!nextflow.version.matches('>=25.04')) {
-    error "This pipeline requires Nextflow >=25.04. Found: ${nextflow.version}."
-}
-
 include { check_library_depth; depth_dependent_analysis } from './subworkflows/depth_dependent_analysis.nf'
 include { methylDackel_extract }               from './modules/methyldackel_extract'
 include { hasContigGroups }                    from './lib/contig_groups.nf'
@@ -26,6 +22,10 @@ params.mk_files = null
 params.feature_cov_dir = null
 
 workflow {
+    if (!nextflow.version.matches('>=25.04')) {
+        error "This pipeline requires Nextflow >=25.04. Found: ${nextflow.version}."
+    }
+
     if (!params.genome || !params.genomes.containsKey(params.genome)) {
         error "Set --genome to one of: ${params.genomes.keySet().join(', ')}"
     }
