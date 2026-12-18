@@ -13,7 +13,6 @@ import sys
 
 import numpy as np
 import polars as pl
-from bokeh.io import output_file, save
 from bokeh.layouts import column as bk_column, row as bk_row
 from bokeh.models import (
     BasicTicker,
@@ -34,7 +33,10 @@ from bokeh.models import (
 )
 from bokeh.palettes import Category10, Viridis256
 from bokeh.plotting import figure
-from bokeh.util.hex import cartesian_to_axial, hexbin
+from bokeh.util.hex import cartesian_to_axial
+
+from library_order import natural_key, natural_sorted
+from report_overlay import save_report
 
 # Depth threshold options available in the HTML UI dropdown.
 # Each value counts features with depth_orig >= that threshold.
@@ -47,7 +49,7 @@ ID_COLS = ['File', 'Geneid', 'Chr', 'Start', 'End', 'Strand', 'Length']
 
 
 def analyze_name_components(libraries):
-    """Choose which name-component positions to use for group and subgroup labels.
+    """Choose which name components to use for group and subgroup labels.
 
     All library names are tokenised on '_' and '-'.  At each component position
     the number of distinct values across all libraries is counted.  Positions
@@ -60,16 +62,31 @@ def analyze_name_components(libraries):
 
     The last component  serves as ``replicate`` (x-axis tick label)
     if it looks like a replicate
-        r'^(?:rep(?:licate)?|r)?\d+$'
+        r'^(?:rep(?:licate)?|r)?\\d+$'
         r'|^[A-Za-z]$'
 
-    Returns ``(group_idx, subgroup_idx)``.  Either may be ``None`` when there
-    are not enough informative positions.
+    Names that split into different numbers of tokens do not line up by position.
+    1ng_CM-seq_1 and 1ng-37C_10min_..._Covaris-1 are an example. For such sets the
+    candidates are the fields from name_fields ('input' and 'description') instead
+    of positions, ranked the same way.
+
+    Returns ``(group_idx, subgroup_idx)``, each a position or a field name for
+    get_component.  Either may be ``None`` when there are not enough informative
+    components.
     """
     if not libraries:
         return None, None
 
     all_parts = [re.split(r'[_\-]', lib) for lib in libraries]
+    if len({len(p) for p in all_parts}) > 1:
+        fields = [name_fields(lib) for lib in libraries]
+        informative = sorted((len({f[k] for f in fields}), i, k)
+                             for i, k in enumerate(('input', 'description'))
+                             if len({f[k] for f in fields}) > 1)
+        group_idx = informative[0][2] if len(informative) >= 1 else None
+        subgroup_idx = informative[1][2] if len(informative) >= 2 else None
+        return group_idx, subgroup_idx
+
     max_len = max(len(p) for p in all_parts)
     # Pad shorter splits so positions align across all libraries
     padded = [p + [''] * (max_len - len(p)) for p in all_parts]
@@ -95,11 +112,52 @@ def analyze_name_components(libraries):
 
 
 def get_component(name, idx):
-    """Return the *idx*-th component of *name* (split on '_' or '-'), or ''."""
+    """Return a component of *name*, or ''.
+
+    An integer idx is a position in the name split on '_' or '-'. A string idx is
+    a field of name_fields ('input', 'description' or 'replicate').
+    """
     if idx is None:
         return ''
+    if isinstance(idx, str):
+        return name_fields(name)[idx]
     parts = re.split(r'[_\-]', name)
     return parts[idx] if idx < len(parts) else ''
+
+
+# A whole token that is a mass, such as 0.1ng or 100pg.
+RE_MASS_TOKEN = re.compile(r'(?:^|(?<=[_\-]))(\d+(?:\.\d+)?\s*(?:pg|ng|ug|µg|μg))(?=$|[_\-])',
+                           re.IGNORECASE)
+
+
+def name_fields(name):
+    """Split a library name into input, description and replicate.
+
+    The input is the first token that is a mass (1ng, 100pg). The replicate is the last
+    token when it looks like a replicate (1, rep2, B) and is not the only token. The
+    description is what remains, with its separators kept. Missing fields are ''.
+    0.1ng-37C_10min-EMseq-Covaris-2 gives ('0.1ng', '37C_10min-EMseq-Covaris', '2').
+    """
+    name = str(name)
+    replicate = ''
+    m = re.search(r'[_\-]([^_\-]+)$', name)
+    if m and RE_REPLICATE_LIKE.match(m.group(1)):
+        replicate, name = m.group(1), name[:m.start()]
+    amount = ''
+    m = RE_MASS_TOKEN.search(name)
+    if m:
+        amount = m.group(1)
+        name = (name[:m.start()] + name[m.end():]).strip('_-')
+        name = re.sub(r'([_\-])[_\-]', r'\1', name)
+    return {'input': amount, 'description': name, 'replicate': replicate}
+
+
+def name_condition(name):
+    """The library name without its replicate, so replicates of one condition share it."""
+    f = name_fields(name)
+    if not f['replicate']:
+        return str(name)
+    return re.sub(r'[_\-][^_\-]+$', '', str(name))
 
 
 RE_METACHAR = re.compile(r'[\\^$.|?*+(){}[\]]')
@@ -127,6 +185,19 @@ def build_strip_re(raw):
     return re.escape(raw) + '$'
 
 
+def library_sort_key(lib, group_idx, subgroup_idx):
+    """Sort key: group, then subgroup, then replicate, then the full name.
+
+    Numbers compare by value, so 0.1ng, 1ng, 10ng and 100ng appear in that order rather than
+    string order. The full name breaks ties, so the order does not depend on the input order.
+    feature_cov_meth_bokeh.py sorts with this too, so both feature plots agree.
+    """
+    parts = re.split(r'[_\-]', lib)
+    replicate = parts[-1] if len(parts) > 1 else lib
+    return (natural_key(get_component(lib, group_idx) or lib), natural_key(get_component(lib, subgroup_idx)),
+            natural_key(replicate), natural_key(lib))
+
+
 def chr_sort_key(c):
     s = str(c)
     m = re.match(r'(?:chr)?(\d+|X|Y|M|MT|Mt|Mito)$', s, re.IGNORECASE)
@@ -138,7 +209,7 @@ def chr_sort_key(c):
     return (2, 0, s)
 
 
-def main():
+def make_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument('counts_tsv')
     ap.add_argument('-o', '--out', default='feature_depth_bokeh.html')
@@ -146,9 +217,9 @@ def main():
                     help='hex tile size in x data units (default 0.06)')
     ap.add_argument('--outlier-threshold', type=int, default=2,
                     help='hexes with this count or fewer render as points (default 2)')
-    ap.add_argument('--y-scale', choices=['log', 'linear'], default='log',
-                    help="initial vertical axis scale: 'log' (depth log10-transformed, "
-                         "default) or 'linear' (raw depth, includes zeros). Switchable in HTML UI.")
+    ap.add_argument('--y-scale', choices=['log', 'linear'], default='linear',
+                    help="initial vertical axis scale: 'linear' (raw depth, includes zeros, default) "
+                         "or 'log' (depth log10-transformed). Switchable in HTML UI.")
     ap.add_argument('--plot-type', choices=['hex', 'violin'], default='hex',
                     help="initial plot type: 'hex' (hexbin density + outliers, default) "
                          "or 'violin' (per-library kernel density). Switchable in HTML UI.")
@@ -158,18 +229,22 @@ def main():
     ap.add_argument('--violin-bins', type=int, default=40,
                     help='histogram bins per library for violin density estimate (default 40)')
     ap.add_argument('--depth-cap', type=float, default=None,
-                    help='cap raw depth at this value (rows above stack at the cap, '
-                         'preventing single outliers from compressing the visible scale).')
+                    help='cap raw depth at this value in every feature category. Points above '
+                         'are drawn on the cap line, so outliers cannot compress the scale.')
     ap.add_argument('--depth-cap-percentile', type=float, default=99.0,
-                    help='cap at this percentile of non-zero depths (default 99). '
-                         'Ignored if --depth-cap is given. Pass 100 to disable.')
+                    help='cap each feature category at this percentile of its non-zero depths '
+                         '(default 99). Ignored if --depth-cap is given. Pass 100 to disable.')
     ap.add_argument('--strip-suffix', default=DEFAULT_STRIP_SUFFIX,
                     help='Suffix to strip from BAM column names when building library labels. '
                          'Plain text (e.g. ".ds.md.bam") is matched literally at end-of-string. '
                          'A value containing regex metacharacters is used as a raw pattern '
                          '(e.g. r"(\\.[a-z]+)*\\.bam$"). '
                          'Default: strip any trailing lowercase dot-tags before .bam.')
-    args = ap.parse_args()
+    return ap
+
+
+def build_layout(args):
+    """Build the full interactive layout; depth_dependent_report.py embeds it as a tab."""
     strip_re = build_strip_re(args.strip_suffix)
 
     with open(args.counts_tsv) as fh:
@@ -208,30 +283,31 @@ def main():
     # Snapshot original (pre-cap) depths for the per-library threshold counter.
     long = long.with_columns(pl.col('depth').alias('depth_orig'))
 
-    # Apply optional depth cap. Rows above the cap collapse onto the cap value
-    # so a few extreme outliers can't compress the visible distribution.
-    depth_cap = None
+    # Cap each feature category separately, so one deep category cannot set the scale for
+    # the rest. Rows above their category's cap are flagged and drawn on the cap line as
+    # individual markers; the hex and violin densities use only the rows below it.
+    caps = {}
     if args.depth_cap is not None:
-        depth_cap = float(args.depth_cap)
-    elif args.depth_cap_percentile is not None:
-        nonzero = long.filter(pl.col('depth') > 0)['depth']
-        if nonzero.len() > 0:
-            depth_cap = float(nonzero.quantile(args.depth_cap_percentile / 100.0))
-    if depth_cap is not None and depth_cap > 0:
-        n_over = long.filter(pl.col('depth') > depth_cap).height
-        print(
-            f'[feature_depth_bokeh] depth cap = {depth_cap:g} '
-            f'(clipping {n_over} of {long.height} rows; '
-            f'depth max before clip = {float(long["depth"].max()):g})',
-            file=sys.stderr,
-        )
-        long = long.with_columns(
-            pl.when(pl.col('depth') > depth_cap).then(depth_cap).otherwise(pl.col('depth')).alias('depth')
-        )
-    else:
-        print('[feature_depth_bokeh] no depth cap applied', file=sys.stderr)
+        caps = {f: float(args.depth_cap) for f in long['File'].unique().to_list()}
+    elif args.depth_cap_percentile is not None and args.depth_cap_percentile < 100:
+        q = args.depth_cap_percentile / 100.0
+        caps = {f: float(c) for f, c in (
+            long.filter(pl.col('depth') > 0).group_by('File')
+                .agg(pl.col('depth').quantile(q)).iter_rows())}
+    cap_label = (f'cap at {args.depth_cap:g}' if args.depth_cap is not None
+                 else f'{args.depth_cap_percentile:g}th percentile cap')
+    long = (
+        long.with_columns(pl.col('File').replace_strict(caps, default=None, return_dtype=pl.Float64)
+                          .alias('cap'))
+            .with_columns((pl.col('cap').is_not_null() & (pl.col('depth') > pl.col('cap'))).alias('capped'))
+            .with_columns(pl.when(pl.col('capped')).then(pl.col('cap')).otherwise(pl.col('depth'))
+                          .alias('depth'))
+    )
+    for f, c in sorted(caps.items()):
+        n_over = long.filter((pl.col('File') == f) & pl.col('capped')).height
+        print(f'[feature_depth_bokeh] {f}: {cap_label} = {c:g} ({n_over} rows above)', file=sys.stderr)
 
-    libraries = long['library'].unique().to_list()
+    libraries = long['library'].unique(maintain_order=True).to_list()
     group_idx, subgroup_idx = analyze_name_components(libraries)
 
     meta_rows = []
@@ -241,15 +317,10 @@ def main():
         group    = get_component(lib, group_idx) or lib   # fall back to full name if no grouping
         subgroup = get_component(lib, subgroup_idx)
         meta_rows.append({'library': lib, 'group': group, 'subgroup': subgroup, 'replicate': replicate})
-    meta = pl.DataFrame(meta_rows)
+    meta_rows.sort(key=lambda r: library_sort_key(r['library'], group_idx, subgroup_idx))
+    meta = pl.DataFrame(meta_rows).with_columns(pl.int_range(0, pl.len()).alias('idx'))
 
-    # Sort by group → subgroup → replicate for a consistent, predictable x-axis ordering
-    meta = (
-        meta.sort(['group', 'subgroup', 'replicate'])
-            .with_columns(pl.int_range(0, pl.len()).alias('idx'))
-    )
-
-    groups = meta['group'].unique(maintain_order=False).sort().to_list()
+    groups = natural_sorted(meta['group'].unique(maintain_order=True).to_list())
     n_groups = len(groups)
     palette_size = max(3, min(n_groups, 10))
     palette = Category10[palette_size]
@@ -296,12 +367,6 @@ def main():
     size = args.hex_size_x
 
     FIG_W, FIG_H = 1500, 600
-
-    # cap value in y_raw space for both scales (None if no cap)
-    cap_y_raw = {
-        'log': np.log10(depth_cap) if depth_cap is not None and depth_cap > 0 else None,
-        'linear': depth_cap if depth_cap is not None else None,
-    }
 
     lib_color = dict(zip(meta['idx'].to_list(), meta['color'].to_list()))
     n_bins = args.violin_bins
@@ -350,6 +415,8 @@ def main():
                 [lib_idx - 0.4, lib_idx + 0.4], [median, median],
                 line_color=color, line_width=2, line_alpha=0.9,
             )
+
+    capped_sources = {}  # feature -> ColumnDataSource shared by every variant
 
     def build_column(scale, plot_type, y_mode):
         col_key = (scale, plot_type, y_mode)
@@ -427,7 +494,9 @@ def main():
             sub_all = sub_all.with_columns(
                 ((pl.col('y_raw') - y_raw_min) * y_to_norm).alias('y')
             )
-            sub = sub_all.filter(pl.col('y').is_not_null())
+            sub_plotted = sub_all.filter(pl.col('y').is_not_null())
+            sub = sub_plotted.filter(~pl.col('capped'))
+            sub_capped = sub_plotted.filter(pl.col('capped'))
 
             y_top = y_norm_scale * 1.55
             y_bot = -y_norm_scale * 0.05
@@ -440,6 +509,10 @@ def main():
             else:
                 title_suffix = '(per-library histogram density; median line at horizontal tick)'
 
+            cap = caps.get(feature)
+            if cap is not None and cap > 0:
+                title_suffix += (f' \u2014 {cap_label} for all libraries: depth {cap:g}; '
+                                 f'{sub_capped.height:,} points above it sit on the red line (\u25b2)')
             p = figure(
                 x_range=Range1d(start=-0.6, end=N - 0.4),
                 y_range=Range1d(start=y_bot, end=y_top),
@@ -452,18 +525,14 @@ def main():
             if plot_type == 'hex':
                 x = sub['x'].to_numpy()
                 y = sub['y'].to_numpy()
-                hb = hexbin(x, y, size)
-                bins = pl.DataFrame({
-                    'q': np.asarray(hb.q).astype(np.int64),
-                    'r': np.asarray(hb.r).astype(np.int64),
-                    'counts': np.asarray(hb.counts).astype(np.int64),
-                })
+                # Assign each point to its hex once, then count points per hex. This is what
+                # bokeh's hexbin() does, without its pandas round trip.
                 qs, rs = cartesian_to_axial(x, y, size, 'pointytop')
                 sub_qr = sub.with_columns([
                     pl.Series('q', qs.astype(np.int64)),
                     pl.Series('r', rs.astype(np.int64)),
                 ])
-                # hexbin() already returns per-bin counts; reuse them instead of a fresh groupby.
+                bins = sub_qr.group_by(['q', 'r']).len('counts').sort(['q', 'r'])
                 outlier_qr = bins.filter(pl.col('counts') <= thr).select(['q', 'r'])
                 outliers = sub_qr.join(outlier_qr, on=['q', 'r'], how='inner')
                 keep_bins = bins.filter(pl.col('counts') > thr)
@@ -519,20 +588,33 @@ def main():
             else:
                 render_violin(p, sub)
 
-            cap_raw = cap_y_raw['log' if use_log else 'linear']
-            if cap_raw is not None and y_raw_min <= cap_raw <= y_raw_max:
+            if cap is not None and cap > 0:
+                cap_raw = math.log10(cap) if use_log else cap
                 cap_y = (cap_raw - y_raw_min) * y_to_norm
                 p.add_layout(Span(
                     location=cap_y, dimension='width',
                     line_color='#cc3333', line_width=1,
-                    line_dash='dashed', line_alpha=0.6,
+                    line_dash='dashed', line_alpha=0.8,
                 ))
-                p.add_layout(Label(
-                    x=N - 0.4, y=cap_y,
-                    text=f'cap @ depth={depth_cap:g}',
-                    text_align='right', text_baseline='bottom',
-                    text_font_size='8pt', text_color='#cc3333',
-                ))
+                if sub_capped.height > 0:
+                    # Capped points sit on the cap line, so their y is one value per panel
+                    # and everything else is the same in all eight scale/type/range variants.
+                    # One source per feature category, shared by every variant, keeps the
+                    # page from carrying eight copies (30 MB on a human genome).
+                    if feature not in capped_sources:
+                        capped_sources[feature] = ColumnDataSource(dict(
+                            x=sub_capped['x'].to_numpy().astype(np.float32),
+                            depth=sub_capped['depth_orig'].to_numpy().astype(np.float32),
+                            library=sub_capped['library'].to_list(),
+                            chrom=sub_capped['Chr'].to_list(),
+                            geneid=sub_capped['Geneid'].cast(pl.Utf8).to_list(),
+                        ))
+                    rc = p.scatter(x='x', y=cap_y, source=capped_sources[feature], marker='triangle', size=6,
+                                   color='#cc3333', alpha=0.7, line_color=None, level='overlay')
+                    p.add_tools(HoverTool(renderers=[rc], tooltips=[
+                        ('library', '@library'), ('chr', '@chrom'), ('geneid', '@geneid'),
+                        ('depth (above cap)', '@depth'),
+                    ]))
 
             # threshold marker line, position updated via JS on dropdown change.
             # level='overlay' forces it above hex tiles / violins.
@@ -737,10 +819,13 @@ def main():
     for col in cols.values():
         if col is not None:
             children.append(col)
-    layout = bk_column(*children)
+    return bk_column(*children)
 
-    output_file(args.out, title='Feature depth per library')
-    save(layout)
+
+def main():
+    args = make_parser().parse_args()
+    layout = build_layout(args)
+    save_report(layout, args.out, 'Feature depth per library', 'feature depth plots')
 
 
 if __name__ == '__main__':

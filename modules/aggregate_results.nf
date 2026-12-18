@@ -45,6 +45,12 @@ process aggregate_results {
 
     def workflow_name_modifier_arg = workflow_name_modifier ? "--workflow_name_modifier \"${workflow_name_modifier}\"" : ''
     def workflow_content_hash_arg = workflow_content_hash ? "--workflow_content_hash \"${workflow_content_hash}\"" : ''
+    // Override the flowcell the loader reads from the BAM. Use it when a library spans several
+    // flowcells and must load against one (external) run.
+    def flowcell_arg = params.agg_flowcell ? "--flowcell \"${params.agg_flowcell}\"" : ''
+    // Load a development checkout: skip the content hash check, and record an unregistered version
+    // against the loader's '<version>-dev' placeholder.
+    def dev_mode_arg = params.agg_dev_mode ? '--dev_mode' : ''
 
     """
     echo "${opt_val}" | sed 's/--/\\n--/g' > ${library}.arguments.txt
@@ -60,6 +66,8 @@ process aggregate_results {
         --workflow_version "${workflow_version}" \\
         ${workflow_name_modifier_arg} \\
         ${workflow_content_hash_arg} \\
+        ${flowcell_arg} \\
+        ${dev_mode_arg} \\
         --commit_hash \$GIT_HASH \\
         --contact_email "${params.email}" \\
         ${opt_val} \\
