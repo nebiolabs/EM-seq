@@ -5,8 +5,8 @@
 // mean per-base depth per category. With methylKit files, each feature also gets its mean
 // methylation over Cs with at least 5 reads. Without them the plots show coverage only.
 //
-// feature_cov_meth.nf runs this on its own. depth_dependent.nf runs it on the libraries that
-// pass the depth check and adds the results to the depth-dependent report.
+// feature_cov_meth.nf runs this on its own. Once enough libraries pass the run-level depth
+// check, depth_dependent.nf runs it on all supplied libraries and adds the results to the report.
 
 include { fetch_chain_file; fetch_refseq_assembly_report; clean_epd_gtf; epd_promoter_counts;
           clean_cpg_islands_gtf; cpg_island_counts; refseq_feature_download; refseq_feature_gffs;

@@ -186,8 +186,8 @@ To reuse methylKit files from an earlier run, add
 
 When the genome has `feature_annotations` in `conf/references.config` (T2T_chm13v2.0+meth_controls
 does), the same run also does the feature coverage and methylation analysis of `feature_cov_meth.nf`
-on the libraries that pass the depth check. Its outputs go to `<outputDir>/feature_coverage/` and
-the report gets a **Feature coverage** tab. `--skip_feature_coverage` leaves it out, and
+on all supplied libraries once enough pass the run-level depth check. Its outputs go to
+`<outputDir>/feature_coverage/` and the report gets a **Feature coverage** tab. `--skip_feature_coverage` leaves it out, and
 `--feature_cov_dir <feature_cov_meth.nf output_dir>` reuses an earlier `feature_cov_meth.nf` run
 instead of running it again.
 
