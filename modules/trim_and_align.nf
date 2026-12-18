@@ -25,14 +25,37 @@ process trimAndAlign {
 
     script:
     chunk = "${library}_${start_offset}_${end_offset}"
-    def trim_cpus  = 4
-    def align_cpus = Math.max(1, (task.cpus * 7).intdiv(8))
-    def zip_cpus   = 2
-    // Never spills (sort_mem_gb holds the whole chunk), so its real work only starts at
-    // EOF -- after bamadap/bwameth/zipper have already exited and freed their cpus.
-    def sort_cpus  = task.cpus
-    def sort_mem_gb = Math.max(1, (task.memory.toGiga() * 5).intdiv(8).intdiv(sort_cpus))
+    // Reserve three CPUs for bwameth's conversion/post-processing and marking.
+    // Smaller allocations run each stage separately, with minimum aligner threads.
+    def streaming = task.cpus >= 6
+    def trim_cpus = streaming ? Math.min(4, (task.cpus - 3).intdiv(3)) : Math.min(4, task.cpus)
+    def zip_cpus = streaming ? Math.min(2, (task.cpus - 3).intdiv(3)) : Math.min(2, task.cpus)
+    def align_cpus = streaming ? task.cpus - trim_cpus - zip_cpus - 3 : Math.max(1, task.cpus - 2)
+    // samtools -@ counts additional threads; sorting runs after the other stages.
+    def sort_cpus = task.cpus - 1
+    def sort_mem_gb = Math.max(1, (task.memory.toGiga() * 5).intdiv(8).intdiv(task.cpus))
     def bwameth_pairing = params.single_end ? '' : '-p'
+    def stages = [
+        """
+        ${params.bamadap_bin} --input "\${slice_path}" --format fastq --no-mate-suffix \\
+            -l 2 --disable-quality-filtering \\
+            --adapter-fasta ${adapter_fasta} \${trim_polyg} \\
+            --threads ${trim_cpus} --json "${chunk}.fastp.json"
+        """.stripIndent().trim(),
+        """bwameth.py -t ${align_cpus} --read-group "\${rg_line}" --reference ${bwa_index} ${bwameth_pairing} - 2> "${library}.log.bwamem" """.trim(),
+        """mark-nonconverted-reads.py --reference ${bwa_index} 2> "${chunk}.nonconverted_counts.tsv" """.trim(),
+        """
+        fgumi zipper --unmapped "\${slice_path}" --reference ${genome_fa} \\
+            --exclude-missing-reads true --threads ${zip_cpus} --compression-level 0
+        """.stripIndent().trim()
+    ]
+    def stage_files = ['trimmed.fastq', 'aligned.sam', 'marked.sam', 'zipped.bam']
+    def alignment = streaming
+        ? stages.join(' | \\\n') + ' > "${slice_dir}/zipped.bam"'
+        : stages.withIndex().collect { command, i ->
+            command + (i ? " < \"\${slice_dir}/${stage_files[i - 1]}\"" : '') +
+                " > \"\${slice_dir}/${stage_files[i]}\""
+        }.join('\n')
     """
     slice_dir=\$(mktemp -d "${params.tmp_dir}/${chunk}.XXXXXX")
     slice_path="\${slice_dir}/${chunk}.slice.bam"
@@ -50,16 +73,9 @@ process trimAndAlign {
     bamslice --input ${bam} --start-offset ${start_offset} --end-offset ${end_offset} \\
         --format bam --output "\${slice_path}"
 
-    ${params.bamadap_bin} --input "\${slice_path}" --format fastq --no-mate-suffix \\
-        -l 2 --disable-quality-filtering \\
-        --adapter-fasta ${adapter_fasta} \${trim_polyg} \\
-        --threads ${trim_cpus} --json "${chunk}.fastp.json" \\
-    | bwameth.py -t ${align_cpus} --read-group "\${rg_line}" --reference ${bwa_index} ${bwameth_pairing} - 2> "${library}.log.bwamem" \\
-    | mark-nonconverted-reads.py --reference ${bwa_index} 2> "${chunk}.nonconverted_counts.tsv" \\
-    | fgumi zipper --unmapped "\${slice_path}" --reference ${genome_fa} \\
-        --exclude-missing-reads true --threads ${zip_cpus} --compression-level 0 \\
-    | samtools sort -T ${params.tmp_dir}/samtools_sort_tmp -@ ${sort_cpus} \\
-        -m ${sort_mem_gb}G -o "${chunk}.aln.bam" /dev/stdin
+    ${alignment}
+    samtools sort -T "\${slice_dir}/samtools_sort_tmp" -@ ${sort_cpus} \\
+        -m ${sort_mem_gb}G -o "${chunk}.aln.bam" "\${slice_dir}/zipped.bam"
     """
 
     stub:
