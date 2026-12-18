@@ -33,10 +33,11 @@ process trimAndAlign {
     def sort_cpus  = task.cpus
     def sort_mem_gb = Math.max(1, (task.memory.toGiga() * 5).intdiv(8).intdiv(sort_cpus))
     def bwameth_pairing = params.single_end ? '' : '-p'
-    def slice_path = "${params.tmp_dir}/${chunk}.slice.bam"
     """
-    # Remove the local slice however the task exits, so failed and retried chunks don't fill tmp_dir.
-    trap "rm -f ${slice_path}" EXIT
+    slice_dir=\$(mktemp -d "${params.tmp_dir}/${chunk}.XXXXXX")
+    slice_path="\${slice_dir}/${chunk}.slice.bam"
+    # Give each task a unique local slice directory and remove it on every exit.
+    trap 'rm -rf -- "\${slice_dir}"' EXIT
 
     set +o pipefail
     inst_name=\$(samtools view ${bam} | head -n 1 | cut -d ":" -f 1)
@@ -47,15 +48,15 @@ process trimAndAlign {
     # we write this to a temporary file on local storage so 
     # that both bamadap and fgumi can access it simply
     bamslice --input ${bam} --start-offset ${start_offset} --end-offset ${end_offset} \\
-        --format bam --output ${slice_path}
+        --format bam --output "\${slice_path}"
 
-    ${params.bamadap_bin} --input ${slice_path} --format fastq --no-mate-suffix \\
+    ${params.bamadap_bin} --input "\${slice_path}" --format fastq --no-mate-suffix \\
         -l 2 --disable-quality-filtering \\
         --adapter-fasta ${adapter_fasta} \${trim_polyg} \\
         --threads ${trim_cpus} --json "${chunk}.fastp.json" \\
     | bwameth.py -t ${align_cpus} --read-group "\${rg_line}" --reference ${bwa_index} ${bwameth_pairing} - 2> "${library}.log.bwamem" \\
     | mark-nonconverted-reads.py --reference ${bwa_index} 2> "${chunk}.nonconverted_counts.tsv" \\
-    | fgumi zipper --unmapped ${slice_path} --reference ${genome_fa} \\
+    | fgumi zipper --unmapped "\${slice_path}" --reference ${genome_fa} \\
         --exclude-missing-reads true --threads ${zip_cpus} --compression-level 0 \\
     | samtools sort -T ${params.tmp_dir}/samtools_sort_tmp -@ ${sort_cpus} \\
         -m ${sort_mem_gb}G -o "${chunk}.aln.bam" /dev/stdin
