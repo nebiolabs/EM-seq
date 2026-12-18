@@ -60,7 +60,7 @@ jobs:
       - name: Setup Nextflow (latest)
         uses: nf-core/setup-nextflow@v3
         with:
-          version: "24.10.5"
+          version: "latest-stable"
 
       # Pinned: nf-test serialises the workflow.trace map in a version-dependent key order, so
       # every tests/*.snap must be generated with the same version this installs.
