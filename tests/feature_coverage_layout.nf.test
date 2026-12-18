@@ -1,0 +1,29 @@
+nextflow_process {
+    name "Test feature coverage BAM layout"
+    script "modules/depth_dependent.nf"
+    process "feature_coverage_layout"
+
+    test("detect paired-end and single-end BAMs") {
+        when {
+            process {
+                """
+                input[0] = Channel.of(
+                    tuple('paired', file('${projectDir}/tests/fixtures/stub_outputs/merge_and_picodup/emseq-test1.md.bam')),
+                    tuple('single', file('${projectDir}/tests/fixtures/stub_outputs/merge_and_picodup/emseq-test1.ds.1.md.bam'))
+                )
+                """
+            }
+        }
+
+        then {
+            def counts = process.out[0].collectEntries { library, layout ->
+                [(library): path(layout).text.readLines().collect { it as long }]
+            }
+            assertAll(
+                { assert process.success },
+                { assert counts.paired[0] > 0 && counts.paired[1] == 0 },
+                { assert counts.single[0] == 0 && counts.single[1] > 0 }
+            )
+        }
+    }
+}

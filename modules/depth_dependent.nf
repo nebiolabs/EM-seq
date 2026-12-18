@@ -2,6 +2,23 @@
 // subworkflows/depth_dependent_analysis.nf for how these processes connect and how the depth
 // check decides whether they run.
 
+process feature_coverage_layout {
+    tag "${library}"
+    conda "bioconda::samtools=1.21"
+
+    input:
+        tuple val(library), path(bam)
+
+    output:
+        tuple val(library), path('layout.txt')
+
+    script:
+    """
+    samtools view -c -f 1 ${bam} > layout.txt
+    samtools view -c -F 1 ${bam} >> layout.txt
+    """
+}
+
 // Mean depth per contig, for the depth check. The filters match what MethylDackel counts:
 // MAPQ >= --methyl_quality_threshold, and no duplicates, secondary, supplementary or QC-failed
 // reads. mosdepth counts the overlapping part of a read pair once, as MethylDackel does.

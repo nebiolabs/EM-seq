@@ -189,7 +189,8 @@ does), the same run also does the feature coverage and methylation analysis of `
 on all supplied libraries once enough pass the run-level depth check. Its outputs go to
 `<outputDir>/feature_coverage/` and the report gets a **Feature coverage** tab. `--skip_feature_coverage` leaves it out, and
 `--feature_cov_dir <feature_cov_meth.nf output_dir>` reuses an earlier `feature_cov_meth.nf` run
-instead of running it again.
+instead of running it again. Automatic feature coverage is skipped for the entire cohort if any
+BAM contains single-end reads or has no reads; the other depth-dependent analyses still run.
 
 ### References Config
 
