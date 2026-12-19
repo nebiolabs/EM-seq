@@ -23,7 +23,7 @@ process fastp {
     inst_name=\$(samtools view ${bam} | head -n 1 | cut -d ":" -f 1)
     set -o pipefail
 
-    trim_polyg=\$(echo "\${inst_name}" | awk '{if (\$1~/^A0|^NB|^NS|^VH/) {print "--trim_poly_g"} else {print ""}}')
+    trim_polyg=\$(echo "\${inst_name}" | awk '{if (\$1~/^A0|^NB|^NS|^VH|^LH/) {print "--trim_poly_g"} else {print ""}}')
     echo \${trim_polyg} | awk '{ if (length(\$1)>0) { print "2-color instrument: poly-g trim mode on" } }'
 
     bamslice --input ${bam} --start-offset ${start_offset} --end-offset ${end_offset} | \\
